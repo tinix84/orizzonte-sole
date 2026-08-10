@@ -1,0 +1,21 @@
+{
+  "name": "orizzonte-sole",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB -c green,blue \"npm:api\" \"npm:dev:web\"",
+    "dev:web": "node node_modules/vite/bin/vite.js",
+    "api": ".venv-dem/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 --reload",
+    "build": "node node_modules/vite/bin/vite.js build",
+    "preview": "node node_modules/vite/bin/vite.js preview"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "concurrently": "^10.0.4",
+    "maplibre-gl": "^6.2.0",
+    "react": "latest",
+    "react-dom": "latest",
+    "vite": "latest"
+  }
+}
