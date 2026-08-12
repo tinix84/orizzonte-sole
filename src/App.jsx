@@ -30,7 +30,7 @@ export default function App() {
       return;
     }
     if (latitude < 35 || latitude > 48.5 || longitude < 5 || longitude > 20.5) {
-      setError("Il punto deve trovarsi nell’estensione italiana di TinItaly.");
+      setError("Il punto deve trovarsi nell’area coperta: Italia e Alpi circostanti.");
       return;
     }
     const requestId = ++requestCounter.current;
@@ -105,7 +105,7 @@ export default function App() {
         <div className="brand">Orizzonte Sole</div>
         <div className="dataset-state">
           <span className={`dataset-check ${health?.status === "ok" ? "online" : ""}`}>{health?.status === "ok" ? "✓" : "!"}</span>
-          <span>TINITALY 1.1 · DEM 10 m</span>
+          <span>TINITALY 10 m · Copernicus 30 m</span>
           {health?.cache_files != null && <small>{health.cache_files} blocchi in cache</small>}
         </div>
         <div className="event-date"><span className="calendar-icon">12</span><span>12 agosto 2026</span></div>

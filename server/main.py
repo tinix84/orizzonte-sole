@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -16,7 +15,7 @@ from .astronomy import (
     solar_eclipse_state,
 )
 from .config import CACHE_DIR, TINITALY_WMS_URL
-from .dem import TinItalyClient, TinItalyError, profile_payload
+from .dem import TinItalyError, profile_payload, trace_ray
 
 app = FastAPI(
     title="Orizzonte Sole API",
@@ -39,11 +38,6 @@ class AnalyzeRequest(BaseModel):
     max_distance_km: float = Field(default=120.0, ge=1.0, le=120.0)
 
 
-@lru_cache(maxsize=1)
-def dem_client() -> TinItalyClient:
-    return TinItalyClient()
-
-
 def classify(apparent_altitude: float, horizon_angle: float) -> tuple[str, float]:
     margin = apparent_altitude - horizon_angle
     if apparent_altitude < 0:
@@ -59,8 +53,7 @@ def classify(apparent_altitude: float, horizon_angle: float) -> tuple[str, float
 def health():
     return {
         "status": "ok",
-        "dem": "TINITALY 1.1",
-        "resolution_m": 10,
+        "dem": "TINITALY 1.1 (10 m, Italia) + Copernicus GLO-30 (30 m, resto del mondo)",
         "cache_files": len(list(CACHE_DIR.glob("*.tif"))),
     }
 
@@ -73,7 +66,7 @@ def analyze(request: AnalyzeRequest):
         request.latitude, request.longitude, 0.0, when
     )
     try:
-        ray = dem_client().sample_ray(
+        client, ray = trace_ray(
             latitude=request.latitude,
             longitude=request.longitude,
             azimuth_deg=preliminary["azimuth_deg"],
@@ -120,7 +113,8 @@ def analyze(request: AnalyzeRequest):
             "observer_elevation_m": round(ray.observer_elevation_m, 2),
             "horizon_angle_deg": round(ray.horizon_angle_deg, 6),
             "sample_count": int(len(ray.distances_m)),
-            "resolution_m": 10,
+            "dem_name": client.name,
+            "resolution_m": int(client.resolution_m),
             "radius_km": round(request.max_distance_km, 2),
             "obstacle": {
                 "distance_km": round(obstacle_distance / 1000.0, 4),
@@ -151,7 +145,7 @@ def analyze(request: AnalyzeRequest):
         "timeline": timeline,
         "maximum_observable": maximum_observable(timeline),
         "sources": {
-            "dem": "TINITALY 1.1 — INGV — 10 m — CC BY 4.0",
+            "dem": client.attribution,
             "ephemeris": "JPL DE440s via Skyfield",
             "wcs": "https://tinitaly.pi.ingv.it/TINItaly_1_1/wcs",
         },
