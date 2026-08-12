@@ -188,7 +188,7 @@ export function MapCanvas({ point, result, onMapPoint, gpsAccuracy, isCalculatin
       <div ref={containerRef} className="map-canvas" />
       <div className="map-top-status">
         <span className={`live-dot ${isCalculating ? "working" : ""}`} />
-        {isCalculating ? "Calcolo DEM 10 m in corso…" : "TINITALY 1.1 · clicca un punto sulla mappa"}
+        {isCalculating ? "Calcolo DEM in corso…" : "DEM reale · clicca un punto sulla mappa"}
       </div>
       {gpsAccuracy != null && (
         <div className="gps-map-chip"><Icon name="gps" size={14} /> GPS ± {Math.round(gpsAccuracy)} m</div>

@@ -55,7 +55,7 @@ export function LocationInspector({
 
         <div className={`calculation-progress ${loading ? "active" : ""}`}>
           <span className="progress-ring" />
-          <span>{loading ? "TinItaly WCS: campionamento a 10 m fino a 120 km…" : result ? `${result.terrain.sample_count.toLocaleString("it-IT")} campioni DEM reali` : "Pronto per il calcolo sul punto"}</span>
+          <span>{loading ? "Campionamento DEM fino a 120 km…" : result ? `${result.terrain.sample_count.toLocaleString("it-IT")} campioni DEM reali` : "Pronto per il calcolo sul punto"}</span>
         </div>
 
         {error && <div className="error-box" role="alert">{error}</div>}
@@ -80,14 +80,14 @@ export function LocationInspector({
 
         {result && (
           <div className="technical-list">
-            <div><Icon name="database" size={17} /><span><strong>{result.terrain.sample_count.toLocaleString("it-IT")}</strong> campioni TinItaly</span></div>
+            <div><Icon name="database" size={17} /><span><strong>{result.terrain.sample_count.toLocaleString("it-IT")}</strong> campioni {result.terrain.dem_name}</span></div>
             <div><Icon name="gps" size={17} /><span>Risoluzione <strong>{result.terrain.resolution_m} m</strong></span></div>
             <div><Icon name="ray" size={17} /><span>Raggio <strong>{result.terrain.radius_km} km</strong></span></div>
             <div><Icon name="horizon" size={17} /><span>Curvatura + rifrazione</span></div>
           </div>
         )}
       </div>
-      <div className="source-credit">Dati: TINITALY 1.1 — INGV · CC BY 4.0</div>
+      <div className="source-credit">Dati: {result?.sources?.dem ?? "TINITALY 1.1 — INGV · CC BY 4.0"}</div>
     </aside>
   );
 }

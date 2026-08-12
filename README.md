@@ -16,6 +16,7 @@ Webapp full-stack per verificare, punto per punto, se il Sole eclissato sarà vi
 ## Funzionalità
 
 - DEM **TINITALY 1.1 / INGV** alla risoluzione nativa di 10 m.
+- Fallback **Copernicus GLO-30** a 30 m per i punti fuori dall'estensione italiana (Svizzera, Austria, Francia…), scelto per intero raggio e mai a metà linea di vista.
 - Ray tracing con **12.001 campioni fino a 120 km** per ogni punto.
 - Curvatura terrestre e rifrazione atmosferica terrestre.
 - Effemeridi topocentriche **JPL DE440s** tramite Skyfield.
@@ -33,6 +34,7 @@ flowchart LR
     F --> A["FastAPI"]
     A --> E["Skyfield · JPL DE440s"]
     A --> W["TINITALY WCS · DEM 10 m"]
+    A --> G["Copernicus GLO-30 · DEM 30 m"]
     F --> M["OSM + TINITALY WMS"]
     A --> C["Cache locale GeoTIFF"]
 ```
@@ -44,14 +46,18 @@ La webapp non scarica l’intero mosaico nazionale: il backend richiede a INGV s
 Requisiti: Node.js 20+ e Python 3.11+.
 
 ```bash
-git clone https://github.com/lucamalinverno-datapizza/orizzonte-sole.git
+git clone https://github.com/tinix84/orizzonte-sole.git
 cd orizzonte-sole
 
 npm install
 python3 -m venv .venv-dem
-.venv-dem/bin/pip install -r server/requirements.txt
+source .venv-dem/bin/activate          # Windows: .venv-dem\Scripts\activate
+pip install -r server/requirements.txt
 npm run dev
 ```
+
+`npm run dev` avvia l'API con il `python` dell'ambiente attivo, quindi l'ambiente
+va attivato nella shell da cui si lancia (venv, conda o altro).
 
 Apri [http://127.0.0.1:5173](http://127.0.0.1:5173). Frontend e API partono insieme; FastAPI ascolta su `127.0.0.1:8000`.
 
@@ -62,6 +68,7 @@ Il terreno viene campionato ogni 10 m, ma il risultato non è una garanzia osser
 ## Fonti e attribuzioni
 
 - [TINITALY 1.1 — INGV](https://tinitaly.pi.ingv.it/), dati CC BY 4.0.
+- [Copernicus DEM GLO-30 — ESA/Airbus](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), modello di superficie: include edifici e vegetazione.
 - [Media INAF — Mappa di visibilità dell’eclissi del 12 agosto](https://www.media.inaf.it/2026/07/28/mappa-visibilita-eclissi-12-agosto-italia/).
 - [OpenStreetMap](https://www.openstreetmap.org/copyright), cartografia di base.
 

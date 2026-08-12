@@ -2,17 +2,24 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
 import numpy as np
 import rasterio
 from pyproj import Transformer
+from rasterio.transform import from_origin
+from rasterio.warp import Resampling, reproject, transform_bounds
 
 from .config import (
     CACHE_DIR,
+    COPERNICUS_BASE_URL,
+    COPERNICUS_PIXEL_DEG,
+    COPERNICUS_RESOLUTION_M,
     DEFAULT_MAX_DISTANCE_M,
     DEM_BOUNDS,
     DEM_CRS,
@@ -23,6 +30,10 @@ from .config import (
     TINITALY_COVERAGE_ID,
     TINITALY_WCS_URL,
 )
+
+# Le tile Copernicus sono COG remoti: leggiamo solo i blocchi che servono.
+os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+os.environ.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif")
 
 
 @dataclass(frozen=True)
@@ -46,15 +57,20 @@ class TinItalyError(RuntimeError):
 
 
 class TinItalyClient:
+    name = "TINITALY 1.1"
+    attribution = "TINITALY 1.1 — INGV — 10 m — CC BY 4.0"
+    resolution_m = DEM_RESOLUTION_M
+    cache_prefix = "dem"
+
     def __init__(self) -> None:
         self.to_dem = Transformer.from_crs("EPSG:4326", DEM_CRS, always_xy=True)
         self.to_wgs84 = Transformer.from_crs(DEM_CRS, "EPSG:4326", always_xy=True)
 
-    @staticmethod
-    def _cache_path(bounds: tuple[float, float, float, float]) -> Path:
+    @classmethod
+    def _cache_path(cls, bounds: tuple[float, float, float, float]) -> Path:
         key = ":".join(f"{value:.1f}" for value in bounds)
         digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
-        return CACHE_DIR / f"dem-{digest}.tif"
+        return CACHE_DIR / f"{cls.cache_prefix}-{digest}.tif"
 
     @staticmethod
     def _clip_bounds(bounds: tuple[float, float, float, float]):
@@ -124,8 +140,9 @@ class TinItalyClient:
         longitude: float,
         azimuth_deg: float,
         max_distance_m: float = DEFAULT_MAX_DISTANCE_M,
-        step_m: float = DEM_RESOLUTION_M,
+        step_m: float | None = None,
     ) -> RayResult:
+        step_m = step_m or self.resolution_m
         x0, y0 = self.to_dem.transform(longitude, latitude)
         distances = np.arange(0.0, max_distance_m + step_m, step_m, dtype=np.float64)
         azimuth = math.radians(azimuth_deg)
@@ -200,6 +217,180 @@ class TinItalyClient:
             cache_hits=cache_hits,
             cache_misses=cache_misses,
         )
+
+
+class CopernicusClient(TinItalyClient):
+    """DEM globale per i raggi che escono dall'estensione italiana.
+
+    Riusa interamente la geometria del raggio di TinItalyClient: cambia solo
+    la provenienza del corridoio, riproiettato in EPSG:32632 a 30 m in modo
+    che campionamento e trigonometria dell'orizzonte restino identici.
+    """
+
+    name = "Copernicus GLO-30"
+    attribution = "Copernicus DEM GLO-30 — ESA/Airbus — 30 m"
+    resolution_m = COPERNICUS_RESOLUTION_M
+    cache_prefix = "glo30"
+
+    @staticmethod
+    def _clip_bounds(bounds: tuple[float, float, float, float]):
+        return bounds
+
+    @staticmethod
+    def _tile_url(lat_floor: int, lon_floor: int) -> str:
+        stem = (
+            f"Copernicus_DSM_COG_10_"
+            f"{'N' if lat_floor >= 0 else 'S'}{abs(lat_floor):02d}_00_"
+            f"{'E' if lon_floor >= 0 else 'W'}{abs(lon_floor):03d}_00_DEM"
+        )
+        return f"{COPERNICUS_BASE_URL}/{stem}/{stem}.tif"
+
+    def _fetch_coverage(
+        self, bounds: tuple[float, float, float, float]
+    ) -> tuple[Path, bool]:
+        step = self.resolution_m
+        min_x = math.floor(bounds[0] / step) * step - step
+        min_y = math.floor(bounds[1] / step) * step - step
+        max_x = math.ceil(bounds[2] / step) * step + step
+        max_y = math.ceil(bounds[3] / step) * step + step
+        path = self._cache_path((min_x, min_y, max_x, max_y))
+        if path.exists() and path.stat().st_size > 1024:
+            return path, True
+
+        width = max(1, int(round((max_x - min_x) / step)))
+        height = max(1, int(round((max_y - min_y) / step)))
+        destination = np.full((height, width), np.nan, dtype=np.float32)
+        dst_transform = from_origin(min_x, max_y, step, step)
+
+        west, south, east, north = transform_bounds(
+            DEM_CRS, "EPSG:4326", min_x, min_y, max_x, max_y, densify_pts=21
+        )
+        pad = 2 * COPERNICUS_PIXEL_DEG
+        tiles = [
+            (lat_floor, lon_floor)
+            for lat_floor in range(math.floor(south - pad), math.floor(north + pad) + 1)
+            for lon_floor in range(math.floor(west - pad), math.floor(east + pad) + 1)
+        ]
+
+        covered = False
+        for lat_floor, lon_floor in tiles:
+            url = self._tile_url(lat_floor, lon_floor)
+            try:
+                head = httpx.head(url, timeout=30.0, follow_redirects=True)
+            except Exception as exc:
+                raise TinItalyError(f"Copernicus DEM non raggiungibile: {exc}") from exc
+            if head.status_code == 404:
+                # Riquadro interamente oceanico: Copernicus non pubblica la tile.
+                continue
+            if head.status_code >= 400:
+                raise TinItalyError(
+                    f"Copernicus DEM ha risposto {head.status_code} per {lat_floor}/{lon_floor}."
+                )
+            patch = np.full((height, width), np.nan, dtype=np.float32)
+            try:
+                with rasterio.open(f"/vsicurl/{url}") as source:
+                    reproject(
+                        source=rasterio.band(source, 1),
+                        destination=patch,
+                        src_nodata=source.nodata,
+                        dst_transform=dst_transform,
+                        dst_crs=DEM_CRS,
+                        dst_nodata=np.nan,
+                        resampling=Resampling.bilinear,
+                    )
+            except Exception as exc:
+                raise TinItalyError(f"Errore lettura Copernicus DEM: {exc}") from exc
+            fresh = np.isfinite(patch)
+            destination[fresh] = patch[fresh]
+            covered = covered or bool(fresh.any())
+
+        if not covered:
+            # Nessuna tile pubblicata su tutto il corridoio: mare aperto.
+            destination[:] = 0.0
+
+        profile = {
+            "driver": "GTiff",
+            "height": height,
+            "width": width,
+            "count": 1,
+            "dtype": "float32",
+            "crs": DEM_CRS,
+            "transform": dst_transform,
+            "nodata": np.nan,
+            "compress": "deflate",
+        }
+        temporary = path.with_suffix(".part")
+        try:
+            with rasterio.open(temporary, "w", **profile) as destination_file:
+                destination_file.write(destination, 1)
+            temporary.replace(path)
+        except Exception as exc:
+            if temporary.exists():
+                temporary.unlink()
+            raise TinItalyError(f"Errore scrittura cache Copernicus: {exc}") from exc
+        return path, False
+
+
+def trace_ray(
+    latitude: float,
+    longitude: float,
+    azimuth_deg: float,
+    max_distance_m: float,
+) -> tuple[TinItalyClient, RayResult]:
+    """Traccia il raggio col DEM migliore disponibile su tutta la sua lunghezza.
+
+    Prima TinItaly a 10 m; si passa a Copernicus quando il raggio esce
+    dall'estensione italiana. La scelta è per richiesta e mai a metà raggio: due
+    DEM diversi lungo la stessa linea di vista produrrebbero un gradino
+    artificiale all'orizzonte.
+
+    I vuoti di TinItaly sul mare restano a 0 m, che è la quota corretta: non
+    innescano il fallback, perché Copernicus è un modello di superficie e in
+    città metterebbe un tetto vicino al posto dell'orizzonte reale.
+    """
+    to_dem = Transformer.from_crs("EPSG:4326", DEM_CRS, always_xy=True)
+    x0, y0 = to_dem.transform(longitude, latitude)
+    azimuth = math.radians(azimuth_deg)
+    x1 = x0 + math.sin(azimuth) * max_distance_m
+    y1 = y0 + math.cos(azimuth) * max_distance_m
+    dem_min_x, dem_min_y, dem_max_x, dem_max_y = DEM_BOUNDS
+    inside = all(
+        dem_min_x <= x <= dem_max_x and dem_min_y <= y <= dem_max_y
+        for x, y in ((x0, y0), (x1, y1))
+    )
+
+    if inside:
+        client = _tinitaly_client()
+        try:
+            ray = client.sample_ray(
+                latitude=latitude,
+                longitude=longitude,
+                azimuth_deg=azimuth_deg,
+                max_distance_m=max_distance_m,
+            )
+        except TinItalyError:
+            # Corridoio interamente fuori mosaico: ritenta col DEM globale.
+            ray = None
+        if ray is not None:
+            return client, ray
+
+    client = _copernicus_client()
+    return client, client.sample_ray(
+        latitude=latitude,
+        longitude=longitude,
+        azimuth_deg=azimuth_deg,
+        max_distance_m=max_distance_m,
+    )
+
+
+@lru_cache(maxsize=1)
+def _tinitaly_client() -> TinItalyClient:
+    return TinItalyClient()
+
+
+@lru_cache(maxsize=1)
+def _copernicus_client() -> CopernicusClient:
+    return CopernicusClient()
 
 
 def profile_payload(ray: RayResult, max_points: int = 700) -> list[dict]:
